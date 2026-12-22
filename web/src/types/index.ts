@@ -66,7 +66,7 @@ export interface Zarr {
   name: string;
   dandiset: string;
   zarr_id: string;
-  status: 'Pending' | 'Ingesting' | 'Complete';
+  status: 'Pending' | 'Ingesting' | 'Complete' | 'Deleting';
   checksum: string;
   file_count: number;
   size: number;

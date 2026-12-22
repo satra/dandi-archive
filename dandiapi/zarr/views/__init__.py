@@ -25,13 +25,14 @@ from dandiapi.api.views.serializers import DandisetIdentifierField
 from dandiapi.zarr.models import (
     ZarrArchive,
     ZarrArchiveDandisetPublishingError,
+    ZarrArchiveInUseError,
     ZarrArchivePublishedError,
     ZarrArchiveStatus,
     ZarrUploadURL,
     validate_base64_md5,
     validate_zarr_path,
 )
-from dandiapi.zarr.tasks import ingest_zarr_archive
+from dandiapi.zarr.tasks import delete_zarr_archive, ingest_zarr_archive
 
 if TYPE_CHECKING:
     from datetime import timedelta
@@ -166,7 +167,10 @@ class ZarrViewSet(ReadOnlyModelViewSet):
         query_serializer = ZarrListQuerySerializer(data=self.request.query_params)
         query_serializer.is_valid(raise_exception=True)
         data = query_serializer.validated_data
-        queryset: QuerySet[ZarrArchive] = self.get_queryset()
+        # Clients look for existing zarrs by name, and must not find one that is being deleted
+        queryset: QuerySet[ZarrArchive] = self.get_queryset().exclude(
+            status=ZarrArchiveStatus.DELETING
+        )
 
         # Add filters from query parameters
         if 'dandiset' in data:
@@ -205,6 +209,45 @@ class ZarrViewSet(ReadOnlyModelViewSet):
             )
 
         return Response(serializer.data, status=status.HTTP_200_OK)
+
+    @swagger_auto_schema(
+        responses={
+            202: ZarrArchiveSerializer,
+            400: f'{ZarrArchive.INGEST_ERROR_MSG}, or {ZarrArchivePublishedError.message}',
+            409: ZarrArchiveInUseError.message,
+            423: ZarrArchiveDandisetPublishingError.message,
+        },
+        operation_summary='Delete a zarr archive that is not used by any asset.',
+        operation_description='The files are deleted asynchronously. Until this has finished, the '
+        'zarr archive can still be retrieved, with a status of "Deleting".',
+    )
+    def destroy(self, request, zarr_id):
+        """Delete a zarr archive."""
+        queryset = self.get_queryset().select_for_update(of=['self'])
+        with transaction.atomic():
+            zarr_archive: ZarrArchive = get_object_or_404(queryset, zarr_id=zarr_id)
+            if not is_dandiset_owner(zarr_archive.dandiset, request.user):
+                raise PermissionDenied
+
+            if zarr_archive.status != ZarrArchiveStatus.DELETING:
+                zarr_archive.ensure_modifiable()
+                if zarr_archive.status == ZarrArchiveStatus.INGESTING:
+                    return Response(
+                        ZarrArchive.INGEST_ERROR_MSG, status=status.HTTP_400_BAD_REQUEST
+                    )
+                # Assets which were removed from every version don't count, and will be deleted
+                if zarr_archive.assets.filter(versions__isnull=False).exists():
+                    raise ZarrArchiveInUseError
+
+                audit.delete_zarr(
+                    dandiset=zarr_archive.dandiset, user=request.user, zarr_archive=zarr_archive
+                )
+                zarr_archive.status = ZarrArchiveStatus.DELETING
+                zarr_archive.checksum = None
+                zarr_archive.save()
+                transaction.on_commit(lambda: delete_zarr_archive.delay(str(zarr_id)))
+
+        return Response(self.get_serializer(zarr_archive).data, status=status.HTTP_202_ACCEPTED)
 
     @swagger_auto_schema(
         method='POST',

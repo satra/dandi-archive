@@ -23,13 +23,12 @@ from dandiapi.api.services.asset.exceptions import (
 )
 from dandiapi.api.services.permissions.dandiset import is_dandiset_owner
 from dandiapi.api.tasks import remove_asset_blob_embargoed_tag_task
+from dandiapi.zarr.models import ZarrArchive, ZarrArchiveDeletingError, ZarrArchiveStatus
 
 if TYPE_CHECKING:
     from uuid import UUID
 
     from django.contrib.auth.models import User
-
-    from dandiapi.zarr.models import ZarrArchive
 
 
 def _create_asset(
@@ -52,6 +51,17 @@ def _create_asset(
     asset.save()
 
     return asset
+
+
+def _lock_zarr_archive(zarr_archive: ZarrArchive) -> None:
+    """
+    Prevent a zarr archive from being deleted while an asset that uses it is added.
+
+    Like in the publish process, this must be called before changing the version.
+    """
+    not_deleting = ZarrArchive.objects.exclude(status=ZarrArchiveStatus.DELETING)
+    if not_deleting.select_for_update(no_key=True).filter(id=zarr_archive.id).first() is None:
+        raise ZarrArchiveDeletingError
 
 
 # NOTE: There is intentionally no transaction.atomic decorator on this function, as it's meant
@@ -153,6 +163,8 @@ def change_asset(  # noqa: PLR0913
         raise AssetAlreadyExistsError
 
     with transaction.atomic():
+        if new_zarr_archive is not None:
+            _lock_zarr_archive(new_zarr_archive)
         _remove_asset_from_version(asset=asset, version=version)
         new_asset = _add_asset_to_version(
             version=version,
@@ -198,6 +210,8 @@ def add_asset_to_version(
         raise AssetPathConflictError(new_path=path, existing_paths=conflicts)
 
     with transaction.atomic():
+        if zarr_archive is not None:
+            _lock_zarr_archive(zarr_archive)
         asset = _add_asset_to_version(
             version=version,
             asset_blob=asset_blob,

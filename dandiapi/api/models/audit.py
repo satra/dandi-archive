@@ -15,6 +15,7 @@ AuditRecordType = Literal[
     'upload_zarr_chunks',
     'delete_zarr_chunks',
     'finalize_zarr',
+    'delete_zarr',
     'unembargo_dandiset',
     'publish_dandiset',
     'delete_dandiset',

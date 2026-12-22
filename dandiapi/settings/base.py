@@ -206,6 +206,11 @@ DANDI_DEFERRED_INGESTION_RETRY_INTERVAL: timedelta = timedelta(
     seconds=env.int('DJANGO_DANDI_DEFERRED_INGESTION_RETRY_INTERVAL', default=300)
 )
 
+# How often to look for zarr deletions that were interrupted.
+DANDI_ZARR_DELETION_RESUME_INTERVAL: timedelta = timedelta(
+    seconds=env.int('DJANGO_DANDI_ZARR_DELETION_RESUME_INTERVAL', default=300)
+)
+
 # The longest that a web request may run for. This same environment variable (and default) is used
 # by gunicorn.conf.py, which kills workers that exceed it.
 DANDI_REQUEST_TIMEOUT: timedelta = timedelta(

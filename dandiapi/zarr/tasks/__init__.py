@@ -1,10 +1,17 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from functools import partial
+from itertools import batched
+import time
 from typing import TYPE_CHECKING
 
 from celery import shared_task
 from celery.utils.log import get_task_logger
+from django.conf import settings
 from django.db import OperationalError, transaction
+from django.db.models import Q
 from django.utils import timezone
 import psycopg.errors
 from zarr_checksum import compute_zarr_checksum
@@ -16,6 +23,7 @@ from dandiapi.api.models.version import Version
 from dandiapi.zarr.models import (
     ZarrArchive,
     ZarrArchiveDandisetPublishingError,
+    ZarrArchiveDeletingError,
     ZarrArchiveStatus,
     ZarrUploadURL,
 )
@@ -23,9 +31,21 @@ from dandiapi.zarr.models import (
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
+    from mypy_boto3_s3.client import S3Client
     from zarr_checksum.generators import ZarrArchiveFile
 
 logger = get_task_logger(__name__)
+
+# How long a deletion task may run before it yields to other tasks in the queue
+ZARR_DELETION_TIME_SLICE = timedelta(minutes=10)
+# This must be longer than it takes to delete one group of pages, including any retries by boto3
+ZARR_DELETION_LEASE = timedelta(minutes=5)
+# How many pages of up to 1,000 files to delete at once. S3 allows about 3,500 deletes per second.
+ZARR_DELETION_PAGES = 4
+
+
+class ZarrDeletionError(Exception):
+    pass
 
 
 @shared_task(
@@ -66,7 +86,7 @@ def _ingest_zarr_archive(zarr_id: str, *, force: bool = False):
             # until its upload URLs expire.
             try:
                 zarr.ensure_modifiable()
-            except ZarrArchiveDandisetPublishingError as e:
+            except (ZarrArchiveDandisetPublishingError, ZarrArchiveDeletingError) as e:
                 logger.info('Cannot ingest zarr %s: %s Exiting...', zarr_id, e.message)
                 return
 
@@ -212,3 +232,92 @@ def delete_expired_zarr_upload_urls():
     """Delete records of zarr upload URLs that have expired, as they can no longer be used."""
     deleted, _ = ZarrUploadURL.objects.filter(expires_at__lte=timezone.now()).delete()
     logger.info('Deleted %d expired zarr upload URLs', deleted)
+
+
+@shared_task(
+    queue='ingest_zarr_archive',
+    time_limit=(ZARR_DELETION_TIME_SLICE + ZARR_DELETION_LEASE).total_seconds(),
+)
+def delete_zarr_archive(zarr_id: str) -> None:
+    """
+    Delete the files of a DELETING zarr archive, followed by the zarr archive itself.
+
+    This may be interrupted at any point. Deleted files are no longer listed by S3, so running it
+    again continues with the remaining files. See doc/design/zarr-delete.md.
+    """
+    now = timezone.now()
+    deleting = ZarrArchive.objects.filter(zarr_id=zarr_id, status=ZarrArchiveStatus.DELETING)
+    unclaimed = Q(deletion_lease_expires=None) | Q(deletion_lease_expires__lte=now)
+    if not deleting.filter(unclaimed).update(deletion_lease_expires=now + ZARR_DELETION_LEASE):
+        logger.info('Zarr %s has no deletion to continue. Exiting...', zarr_id)
+        return
+
+    zarr = deleting.get()
+    if zarr.assets.filter(versions__isnull=False).exists():
+        raise ZarrDeletionError(f'Zarr {zarr_id} is still in use, and will not be deleted')
+
+    # This must be checked before listing the files, so that none can be added after the listing
+    may_receive_uploads = zarr.upload_urls.filter(expires_at__gt=now).exists()
+
+    if not _delete_zarr_files(zarr):
+        logger.info('Zarr %s has more files to delete. Requeueing...', zarr_id)
+        deleting.update(deletion_lease_expires=None)
+        delete_zarr_archive.delay(zarr_id)
+    elif may_receive_uploads:
+        logger.info('Zarr %s still has upload URLs. Waiting for them to expire...', zarr_id)
+        deleting.update(deletion_lease_expires=None)
+    else:
+        zarr.delete()
+        logger.info('Deleted zarr %s', zarr_id)
+
+
+def _delete_zarr_files(zarr: ZarrArchive) -> bool:
+    """Delete the files of a zarr archive, returning whether all of them were deleted in time."""
+    client = zarr.storage.s3_client
+    bucket = zarr.storage.bucket_name
+    stop_at = time.monotonic() + ZARR_DELETION_TIME_SLICE.total_seconds()
+
+    pages = client.get_paginator('list_objects_v2').paginate(Bucket=bucket, Prefix=zarr.s3_path(''))
+    pages_of_keys = ([file['Key'] for file in page.get('Contents', [])] for page in pages)
+    delete_page = partial(_delete_s3_objects, client, bucket)
+
+    with ThreadPoolExecutor(max_workers=ZARR_DELETION_PAGES) as executor:
+        for group in batched(pages_of_keys, ZARR_DELETION_PAGES, strict=False):
+            if time.monotonic() > stop_at:
+                return False
+            list(executor.map(delete_page, group))
+            ZarrArchive.objects.filter(id=zarr.id).update(
+                deletion_lease_expires=timezone.now() + ZARR_DELETION_LEASE
+            )
+    return True
+
+
+def _delete_s3_objects(client: S3Client, bucket: str, keys: list[str]) -> None:
+    """Delete up to 1,000 objects."""
+    if not keys:
+        return
+    response = client.delete_objects(
+        Bucket=bucket, Delete={'Objects': [{'Key': key} for key in keys], 'Quiet': True}
+    )
+    # Failures of individual objects don't raise an exception
+    if errors := response.get('Errors'):
+        raise ZarrDeletionError(f'Failed to delete {len(errors)} files, including {errors[0]}')
+
+
+@shared_task(soft_time_limit=60)
+def resume_zarr_deletions() -> None:
+    """Dispatch the deletion of DELETING zarr archives which no task is working on."""
+    now = timezone.now()
+    zarr_ids = (
+        ZarrArchive.objects.filter(status=ZarrArchiveStatus.DELETING)
+        .exclude(deletion_lease_expires__gt=now)
+        .exclude(upload_urls__expires_at__gt=now)
+        .values_list('zarr_id', flat=True)
+    )
+    for zarr_id in zarr_ids.iterator():
+        logger.info('Resuming deletion of zarr %s', zarr_id)
+        # Without an expiration, these would accumulate if the queue is busy
+        delete_zarr_archive.apply_async(
+            args=[str(zarr_id)],
+            expires=settings.DANDI_ZARR_DELETION_RESUME_INTERVAL.total_seconds(),
+        )

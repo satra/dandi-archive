@@ -33,7 +33,11 @@ from dandiapi.api.tasks import (
     write_manifest_files,
 )
 from dandiapi.zarr.models import ZarrArchiveStatus
-from dandiapi.zarr.tasks import delete_expired_zarr_upload_urls, ingest_deferred_zarr_archives
+from dandiapi.zarr.tasks import (
+    delete_expired_zarr_upload_urls,
+    ingest_deferred_zarr_archives,
+    resume_zarr_deletions,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -182,6 +186,12 @@ def register_scheduled_tasks(sender: Celery, **kwargs):
         settings.DANDI_DEFERRED_INGESTION_RETRY_INTERVAL,
         ingest_deferred_zarr_archives.s(),
         expires=settings.DANDI_DEFERRED_INGESTION_RETRY_INTERVAL.total_seconds(),
+    )
+    # Resume the deletion of any zarrs which no task is working on
+    sender.add_periodic_task(
+        settings.DANDI_ZARR_DELETION_RESUME_INTERVAL,
+        resume_zarr_deletions.s(),
+        expires=settings.DANDI_ZARR_DELETION_RESUME_INTERVAL.total_seconds(),
     )
     # Delete records of zarr upload URLs which have expired
     sender.add_periodic_task(timedelta(hours=1), delete_expired_zarr_upload_urls.s())

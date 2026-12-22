@@ -23,6 +23,7 @@ from dandiapi.api.services.exceptions import (
 )
 from dandiapi.api.services.permissions.dandiset import add_dandiset_owner, is_dandiset_owner
 from dandiapi.api.services.version.metadata import _normalize_version_metadata
+from dandiapi.zarr.models import ZarrArchiveStatus
 
 
 def _create_dandiset(
@@ -146,6 +147,11 @@ def delete_dandiset(*, user, dandiset: Dandiset) -> None:
         raise NotAllowedError('Cannot delete dandisets that are currently being published.')
     if dandiset.unembargo_in_progress:
         raise DandisetUnembargoInProgressError
+    # Deleting these would leave their remaining files in S3
+    if dandiset.zarr_archives.filter(status=ZarrArchiveStatus.DELETING).exists():
+        raise NotAllowedError(
+            'Cannot delete dandisets while their zarr archives are being deleted.'
+        )
 
     # Delete all versions first, so that AssetPath deletion is cascaded
     # through versions, rather than through zarrs directly

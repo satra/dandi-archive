@@ -70,6 +70,16 @@ class ZarrArchivePublishedError(DandiError):
     )
 
 
+class ZarrArchiveInUseError(DandiError):
+    http_status_code = status.HTTP_409_CONFLICT
+    message = 'This zarr archive is used by an asset.'
+
+
+class ZarrArchiveDeletingError(DandiError):
+    http_status_code = status.HTTP_409_CONFLICT
+    message = 'This zarr archive is being deleted.'
+
+
 class ZarrArchiveDandisetPublishingError(DandiError):
     http_status_code = status.HTTP_423_LOCKED
     message = (
@@ -84,6 +94,7 @@ class ZarrArchiveStatus(models.TextChoices):
     UPLOADED = 'Uploaded'
     INGESTING = 'Ingesting'
     COMPLETE = 'Complete'
+    DELETING = 'Deleting'
 
 
 class ZarrArchive(TimeStampedModel):
@@ -98,11 +109,12 @@ class ZarrArchive(TimeStampedModel):
             # With this constraint in place, each version is guaranteed to contain uniquely named
             # zarrs, but the same name can exist across multiple versions. This makes sense in the
             # case where a zarr needs to be modified after publish, and thus must be re-uploaded to
-            # the same dandiset again, since published zarrs are immutable.
+            # the same dandiset again, since published zarrs are immutable. Zarrs which are being
+            # deleted are ignored, so that they can be replaced without waiting for the deletion.
             models.UniqueConstraint(
                 name='%(app_label)s-%(class)s-unique-unpublished-name',
                 fields=['dandiset', 'name'],
-                condition=models.Q(published=False),
+                condition=models.Q(published=False) & ~models.Q(status=ZarrArchiveStatus.DELETING),
             ),
             models.CheckConstraint(
                 name='%(app_label)s-%(class)s-published-is-complete',
@@ -116,6 +128,7 @@ class ZarrArchive(TimeStampedModel):
                         ZarrArchiveStatus.PENDING,
                         ZarrArchiveStatus.UPLOADED,
                         ZarrArchiveStatus.INGESTING,
+                        ZarrArchiveStatus.DELETING,
                     ],
                 )
                 | models.Q(checksum__isnull=False, status=ZarrArchiveStatus.COMPLETE),
@@ -139,6 +152,9 @@ class ZarrArchive(TimeStampedModel):
     # which they expire, and ingestion will be retried. Uploading the content those URLs were
     # issued for allows ingestion to proceed immediately instead.
     ingestion_deferred_until = models.DateTimeField(null=True, blank=True, default=None)
+    # While DELETING, the time until which a task has claimed the deletion of this zarr. If this
+    # passes without being renewed, that task is presumed lost, and another may take over.
+    deletion_lease_expires = models.DateTimeField(null=True, blank=True, default=None)
 
     @property
     def embargoed(self):
@@ -176,6 +192,8 @@ class ZarrArchive(TimeStampedModel):
         """
         if self.published:
             raise ZarrArchivePublishedError
+        if self.status == ZarrArchiveStatus.DELETING:
+            raise ZarrArchiveDeletingError
         if Version.objects.filter(
             dandiset_id=self.dandiset_id,
             version='draft',

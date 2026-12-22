@@ -275,6 +275,31 @@ def finalize_zarr(
     )
 
 
+def delete_zarr(
+    *,
+    dandiset: Dandiset,
+    user: User | None,
+    zarr_archive: ZarrArchive,
+    admin: bool = False,
+    description: str = '',
+) -> AuditRecord:
+    details = {
+        'zarr_id': str(zarr_archive.zarr_id),
+        'name': zarr_archive.name,
+        'checksum': zarr_archive.checksum,
+        'file_count': zarr_archive.file_count,
+        'size': zarr_archive.size,
+    }
+    return _make_audit_record(
+        dandiset=dandiset,
+        user=user,
+        record_type='delete_zarr',
+        details=details,
+        admin=admin,
+        description=description,
+    )
+
+
 def unembargo_dandiset(
     *, dandiset: Dandiset, user: User | None, admin: bool = False, description: str = ''
 ) -> AuditRecord:
