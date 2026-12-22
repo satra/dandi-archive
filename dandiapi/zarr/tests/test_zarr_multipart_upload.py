@@ -125,6 +125,25 @@ def test_zarr_multipart_upload_initialize_rejects_path_traversal(api_client, chu
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize('chunk_key', ['/0/chunk', './0/chunk', '0//chunk', '0\\chunk'])
+def test_zarr_multipart_upload_initialize_normalizes_chunk_key(api_client, chunk_key):
+    user = UserFactory.create()
+    api_client.force_authenticate(user=user)
+    zarr_archive = ZarrArchiveFactory.create(
+        dandiset__owners=[user], upload_type=ZarrUploadType.MULTIPART
+    )
+
+    resp = api_client.post(
+        '/api/zarr/uploads/initialize/', initialize_body(zarr_archive, chunk_key=chunk_key)
+    )
+    assert resp.status_code == 200
+
+    upload = ZarrUpload.objects.get()
+    assert upload.chunk_key == '0/chunk'
+    assert upload.blob.name == zarr_archive.s3_path('0/chunk')
+
+
+@pytest.mark.django_db
 def test_zarr_multipart_upload_initialize_long_chunk_key(api_client):
     """A chunk key whose object key is exactly at the S3 limit must be accepted."""
     user = UserFactory.create()

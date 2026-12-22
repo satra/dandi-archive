@@ -257,7 +257,8 @@ class ZarrUpload(BaseUpload):
         content_type: str = 'application/octet-stream',
     ):
         upload_id = uuid4()
-        chunk_key = chunk_key.lstrip('/')
+        # The storage normalizes keys when it's used to look up the object
+        chunk_key = zarr.relative_s3_path(chunk_key)
         object_key = zarr.s3_path(chunk_key)
 
         # Check this before creating the multipart upload, so that S3 doesn't reject the key
