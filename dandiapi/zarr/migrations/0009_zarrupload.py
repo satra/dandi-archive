@@ -12,7 +12,7 @@ import django_extensions.db.fields
 
 class Migration(migrations.Migration):
     dependencies = [
-        ('zarr', '0006_zarrarchive_upload_type'),
+        ('zarr', '0008_zarrarchive_upload_type'),
     ]
 
     operations = [

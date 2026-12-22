@@ -40,6 +40,8 @@ def test_zarr_rest_create(api_client):
         'file_count': 0,
         'size': 0,
         'upload_type': 'singlepart',
+        'published': False,
+        'ingestion_deferred_until': None,
     }
     assert resp.status_code == 200
 
@@ -180,6 +182,8 @@ def test_zarr_rest_get(api_client, zarr_archive_factory, zarr_file_factory):
         'file_count': 1,
         'size': zarr_file.size,
         'upload_type': 'singlepart',
+        'published': False,
+        'ingestion_deferred_until': None,
     }
 
 
@@ -286,6 +290,8 @@ def test_zarr_rest_get_very_big(api_client, zarr_archive_factory):
         'file_count': ten_quadrillion,
         'size': ten_petabytes,
         'upload_type': 'singlepart',
+        'published': False,
+        'ingestion_deferred_until': None,
     }
 
 
@@ -303,6 +309,8 @@ def test_zarr_rest_get_empty(api_client):
         'file_count': 0,
         'size': 0,
         'upload_type': 'singlepart',
+        'published': False,
+        'ingestion_deferred_until': None,
     }
 
 

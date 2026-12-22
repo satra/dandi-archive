@@ -7,7 +7,7 @@ from django.db import migrations
 
 class Migration(migrations.Migration):
     dependencies = [
-        ('api', '0033_alter_asset_options'),
+        ('api', '0034_version_asset_count_size'),
     ]
 
     operations = [

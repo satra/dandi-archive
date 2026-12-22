@@ -5,7 +5,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ('zarr', '0005_remove_zarrarchive_embargoed'),
+        ('zarr', '0007_zarrarchive_published'),
     ]
 
     operations = [
