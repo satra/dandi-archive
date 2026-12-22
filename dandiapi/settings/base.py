@@ -194,6 +194,11 @@ logging.getLogger('dandiapi').setLevel(_dandi_log_level)
 
 DANDI_ZARR_PREFIX_NAME: str = env.str('DJANGO_DANDI_ZARR_PREFIX_NAME', default='zarr')
 
+# The identifiers of dandisets which may publish Zarr v2 assets. All others must use Zarr v3.
+DANDI_ZARR_V2_ALLOWED_DANDISETS: list[str] = env.list(
+    'DJANGO_DANDI_ZARR_V2_ALLOWED_DANDISETS', cast=str, default=[]
+)
+
 # How long presigned zarr upload URLs remain valid. A zarr with unused (or superseded) upload URLs
 # can't finish ingestion until they expire, so this is deliberately shorter than other presigned
 # URLs, to bound that delay.

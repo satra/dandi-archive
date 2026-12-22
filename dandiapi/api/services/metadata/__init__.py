@@ -49,12 +49,36 @@ def _collect_validation_errors(
     return [encoder(error) for error in error.errors]
 
 
+def _collect_zarr_format_errors(asset: Asset) -> list[dict[str, str]]:
+    """Return an error if the asset is a zarr that is not in the Zarr v3 format."""
+    zarr = asset.zarr
+    if zarr is None or zarr.dandiset.identifier in settings.DANDI_ZARR_V2_ALLOWED_DANDISETS:
+        return []
+
+    # Every Zarr v3 hierarchy has this file at its root, and no Zarr v2 hierarchy does
+    if zarr.storage.exists(zarr.s3_path('zarr.json')):
+        return []
+
+    return [
+        {
+            'field': '',
+            'message': (
+                'Only Zarr v3 can be published, but this Zarr has no zarr.json file at its root. '
+                'Convert it to Zarr v3, and upload it again.'
+            ),
+        }
+    ]
+
+
 def validate_asset_metadata(*, asset: Asset) -> bool:
     logger.info('Validating asset metadata for asset %s', asset.id)
 
     # Published assets are immutable
     if asset.published:
         raise AssetHasBeenPublishedError
+
+    # This makes a request to S3, so do it outside of the transaction
+    zarr_format_errors = _collect_zarr_format_errors(asset)
 
     # track the state of the asset before to use optimistic locking
     asset_state = asset.status
@@ -77,6 +101,10 @@ def validate_asset_metadata(*, asset: Asset) -> bool:
             # mismatched schemaVersion.
             asset.status = Asset.Status.INVALID
             asset.validation_errors = [{'field': '', 'message': str(e)}]
+
+        if zarr_format_errors:
+            asset.status = Asset.Status.INVALID
+            asset.validation_errors = [*asset.validation_errors, *zarr_format_errors]
 
         updated_asset = Asset.objects.filter(
             id=asset.id, status=asset_state, metadata=asset.metadata, published=False

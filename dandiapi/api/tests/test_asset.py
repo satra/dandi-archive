@@ -1062,7 +1062,7 @@ def test_asset_create_zarr_validated(api_client, zarr_file_factory):
     asset2 = Asset.objects.get(asset_id=resp['asset_id'])
 
     # Add zarr file and finalize
-    zarr_file_factory(zarr_archive=zarr_archive)
+    zarr_file_factory(zarr_archive=zarr_archive, path='zarr.json')
     api_client.post(f'/api/zarr/{zarr_archive.zarr_id}/finalize/')
 
     validate_pending_asset_metadata()

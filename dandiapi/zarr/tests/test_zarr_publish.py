@@ -30,7 +30,7 @@ def _publishable_zarr_version(user, draft_asset_factory, zarr_archive_factory, z
     zarr_archive: ZarrArchive = zarr_archive_factory(
         dandiset=draft_version.dandiset, status=ZarrArchiveStatus.UPLOADED
     )
-    zarr_file_factory(zarr_archive=zarr_archive, path='foo/bar')
+    zarr_file_factory(zarr_archive=zarr_archive, path='zarr.json')
     ingest_zarr_archive(zarr_archive.zarr_id)
     zarr_archive.refresh_from_db()
     assert zarr_archive.status == ZarrArchiveStatus.COMPLETE
@@ -325,7 +325,7 @@ def test_replace_published_zarr_and_republish(
     new_zarr = zarr_archive_factory(
         dandiset=dandiset, name=old_zarr.name, status=ZarrArchiveStatus.UPLOADED
     )
-    zarr_file_factory(zarr_archive=new_zarr, path='foo/baz')
+    zarr_file_factory(zarr_archive=new_zarr, path='zarr.json')
     ingest_zarr_archive(new_zarr.zarr_id)
 
     # Point the existing asset at the new zarr
