@@ -625,7 +625,10 @@ class DandisetViewSet(ReadOnlyModelViewSet):
         self.require_owner_perm(dandiset)
 
         Upload.objects.filter(dandiset=dandiset).delete()
-        ZarrUpload.objects.filter(zarr__dandiset=dandiset).delete()
+        for upload in ZarrUpload.objects.filter(zarr__dandiset=dandiset):
+            # Without this, the upload could still be completed, changing the zarr
+            upload.abort()
+            upload.delete()
 
         return Response(status=status.HTTP_204_NO_CONTENT)
 

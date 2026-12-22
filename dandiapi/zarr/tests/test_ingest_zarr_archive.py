@@ -110,6 +110,16 @@ def test_ingest_zarr_archive_force(zarr_archive_factory, zarr_file_factory):
 
 
 @pytest.mark.django_db(transaction=True)
+def test_ingest_zarr_archive_force_active_uploads(zarr_upload_factory):
+    zarr: ZarrArchive = zarr_upload_factory().zarr
+
+    ingest_zarr_archive(str(zarr.zarr_id), force=True)
+
+    zarr.refresh_from_db()
+    assert zarr.status == ZarrArchiveStatus.PENDING
+
+
+@pytest.mark.django_db(transaction=True)
 def test_ingest_zarr_archive_assets(zarr_archive_factory, zarr_file_factory, draft_asset_factory):
     # Create zarr and asset
     zarr: ZarrArchive = zarr_archive_factory(status=ZarrArchiveStatus.UPLOADED)

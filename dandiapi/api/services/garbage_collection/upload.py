@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from concurrent.futures import Future, ThreadPoolExecutor, wait
+from concurrent.futures import Future, ThreadPoolExecutor
 import json
 from typing import TYPE_CHECKING
 
@@ -77,6 +77,8 @@ def _garbage_collect_model(model: type[BaseUpload]) -> int:
                 pk__in=[u.pk for u in uploads_chunk],
             ).delete()[0]
 
-        wait(futures)
+        # If an upload could not be aborted, keep its record, as it could still be completed
+        for future in futures:
+            future.result()
 
     return deleted_records

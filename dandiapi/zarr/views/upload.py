@@ -217,6 +217,10 @@ def zarr_upload_validate_view(request: AuthenticatedRequest, upload_id: str) -> 
     # This raises an exception if unsuccessful
     upload.validate_successful()
 
+    # The object may have been written by another upload of the same chunk, in which case this one
+    # could still be completed later, changing the zarr after it's been ingested.
+    upload.abort()
+
     # Grab this before deleting the upload
     chunk_key = upload.chunk_key
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import uuid
 
 import pytest
@@ -24,6 +25,20 @@ def initialize_body(zarr_archive, chunk_key: str = '0/chunk', content_size: int 
         'zarr_id': str(zarr_archive.zarr_id),
         'chunk_key': chunk_key,
     }
+
+
+def upload_parts(api_client, zarr_archive, content: bytes, etag: str) -> tuple[str, dict]:
+    """Upload a chunk without completing it, returning the upload ID and its completion request."""
+    body = initialize_body(zarr_archive, content_size=len(content))
+    body['digest']['value'] = etag
+    initialization = api_client.post('/api/zarr/uploads/initialize/', body).data
+    (part,) = initialization['parts']
+    transfer = requests.put(part['upload_url'], data=content, timeout=5)
+    completion = api_client.post(
+        f'/api/zarr/uploads/{initialization["upload_id"]}/complete/',
+        {'parts': [{**part, 'etag': transfer.headers['etag']}]},
+    ).data
+    return initialization['upload_id'], completion
 
 
 @pytest.mark.django_db
@@ -477,3 +492,35 @@ def test_zarr_multipart_upload_initialize_and_complete(api_client):
     assert upload.blob.storage.exists(upload.blob.name)
     assert upload.blob.name == zarr_archive.s3_path(chunk_key)
     assert upload.zarr == zarr_archive
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize('discard_by', ['validate', 'clear_dandiset_uploads'])
+def test_zarr_multipart_upload_no_late_completion(api_client, discard_by):
+    """Once an upload's record is gone, its completion URL must no longer change the zarr."""
+    user = UserFactory.create()
+    api_client.force_authenticate(user=user)
+    zarr = ZarrArchiveFactory.create(dandiset__owners=[user], upload_type=ZarrUploadType.MULTIPART)
+    content = b'X' * 100
+    etag = hashlib.md5(hashlib.md5(content).digest()).hexdigest() + '-1'
+
+    # Two uploads of the same chunk, of which only the second is completed
+    abandoned_id, abandoned_completion = upload_parts(api_client, zarr, b'Y' * 100, etag)
+    upload_id, completion = upload_parts(api_client, zarr, content, etag)
+    requests.post(completion['complete_url'], data=completion['body'], timeout=5).raise_for_status()
+    assert api_client.post(f'/api/zarr/uploads/{upload_id}/validate/').status_code == 200
+
+    if discard_by == 'validate':
+        # This succeeds, as the chunk has the expected content
+        resp = api_client.post(f'/api/zarr/uploads/{abandoned_id}/validate/')
+        assert resp.status_code == 200
+    else:
+        resp = api_client.delete(f'/api/dandisets/{zarr.dandiset.identifier}/uploads/')
+        assert resp.status_code == 204
+    assert not ZarrUpload.objects.exists()
+
+    resp = requests.post(
+        abandoned_completion['complete_url'], data=abandoned_completion['body'], timeout=5
+    )
+    assert resp.status_code == 404
+    assert zarr.storage.e_tag(zarr.s3_path('0/chunk')) == etag

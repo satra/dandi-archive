@@ -81,6 +81,20 @@ def test_garbage_collect_zarr_uploads(zarr_upload_factory, zarr_archive_factory)
 
 
 @pytest.mark.django_db
+def test_garbage_collect_zarr_uploads_abort_fails(zarr_upload_factory, mocker):
+    """An upload which could not be aborted is kept, to be collected later."""
+    upload: ZarrUpload = zarr_upload_factory()
+    upload.created = timezone.now() - garbage_collection.UPLOAD_EXPIRATION_TIME
+    upload.save()
+    mocker.patch.object(ZarrUpload, 'abort', side_effect=ConnectionError)
+
+    with pytest.raises(ConnectionError):
+        garbage_collection.upload.garbage_collect()
+
+    assert ZarrUpload.objects.filter(id=upload.id).exists()
+
+
+@pytest.mark.django_db
 def test_garbage_collect_asset_blobs(asset_factory, asset_blob_factory):
     # Case 1: AssetBlob is orphaned, and older than the expiration time
     orphaned_expired_asset_blob: AssetBlob = asset_blob_factory()

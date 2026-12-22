@@ -54,6 +54,12 @@ def _ingest_zarr_archive(zarr_id: str, *, force: bool = False):  # noqa: C901
             logger.info('Zarr %s is published, and cannot be ingested. Exiting...', zarr_id)
             return
 
+        # An active upload could still be completed, changing the zarr after ingestion. `finalize`
+        # refuses such zarrs, so this only affects forced ingestion.
+        if zarr.uploads.exists():
+            logger.info('Zarr %s has active uploads, and cannot be ingested. Exiting...', zarr_id)
+            return
+
         if zarr.status != ZarrArchiveStatus.UPLOADED:
             if not force:
                 logger.info('Zarrs must be in an UPLOADED state to begin ingestion. Exiting...')
