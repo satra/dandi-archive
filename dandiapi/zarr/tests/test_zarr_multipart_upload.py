@@ -6,7 +6,8 @@ import pytest
 import requests
 from zarr_checksum.checksum import EMPTY_CHECKSUM
 
-from dandiapi.api.tests.factories import UserFactory
+from dandiapi.api.models import Version
+from dandiapi.api.tests.factories import DraftVersionFactory, UserFactory
 from dandiapi.api.tests.fuzzy import HTTP_URL_RE, Re
 from dandiapi.zarr.models import ZarrArchiveStatus, ZarrUpload, ZarrUploadType
 from dandiapi.zarr.tests.factories import (
@@ -244,6 +245,40 @@ def test_zarr_multipart_upload_complete_ingesting(api_client, status):
 
     zarr.refresh_from_db()
     assert zarr.status == status
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize('action', ['initialize', 'complete', 'validate'])
+@pytest.mark.parametrize(('published', 'status_code'), [(True, 400), (False, 423)])
+def test_zarr_multipart_upload_not_modifiable(api_client, action, published, status_code):
+    """A published zarr, or one whose dandiset is being published, must not be changed."""
+    user = UserFactory.create()
+    api_client.force_authenticate(user=user)
+    draft_version = DraftVersionFactory.create(
+        dandiset__owners=[user],
+        status=Version.Status.PUBLISHED if published else Version.Status.PUBLISHING,
+    )
+    zarr = ZarrArchiveFactory.create(
+        dandiset=draft_version.dandiset,
+        upload_type=ZarrUploadType.MULTIPART,
+        status=ZarrArchiveStatus.COMPLETE,
+        checksum=EMPTY_CHECKSUM,
+        published=published,
+    )
+    zarr_upload = ZarrUploadFactory.create(zarr=zarr)
+
+    if action == 'initialize':
+        resp = api_client.post('/api/zarr/uploads/initialize/', initialize_body(zarr))
+    else:
+        resp = api_client.post(
+            f'/api/zarr/uploads/{zarr_upload.upload_id}/{action}/',
+            {'parts': [{'part_number': 1, 'size': 100, 'etag': 'test-etag'}]},
+        )
+    assert resp.status_code == status_code
+
+    assert ZarrUpload.objects.get() == zarr_upload
+    zarr.refresh_from_db()
+    assert zarr.status == ZarrArchiveStatus.COMPLETE
 
 
 @pytest.mark.django_db(transaction=True)

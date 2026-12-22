@@ -17,7 +17,7 @@ from rest_framework.response import Response
 from dandiapi.api.permissions import AuthenticatedRequest, IsApproved
 from dandiapi.api.services import audit
 from dandiapi.api.services.embargo.exceptions import DandisetUnembargoInProgressError
-from dandiapi.api.services.exceptions import NotAllowedError
+from dandiapi.api.services.exceptions import DandiError, NotAllowedError
 from dandiapi.api.services.permissions.dandiset import is_dandiset_owner
 from dandiapi.api.views.upload import (
     DigestSerializer,
@@ -129,6 +129,7 @@ def zarr_upload_initialize_view(request: AuthenticatedRequest) -> HttpResponseBa
             )
             if zarr_archive.status in [ZarrArchiveStatus.UPLOADED, ZarrArchiveStatus.INGESTING]:
                 raise ValidationError(ZarrArchive.INGEST_ERROR_MSG)  # noqa: TRY301
+            zarr_archive.ensure_modifiable()
 
             upload.save()
             audit.upload_zarr_chunks(
@@ -137,7 +138,7 @@ def zarr_upload_initialize_view(request: AuthenticatedRequest) -> HttpResponseBa
                 zarr_archive=zarr_archive,
                 paths=[upload.chunk_key],
             )
-    except ValidationError:
+    except (ValidationError, DandiError):
         # Abort the upload outside of the transaction, so that the zarr row doesn't remain locked
         # during this network call
         upload.abort()
@@ -186,6 +187,7 @@ def zarr_upload_complete_view(request: AuthenticatedRequest, upload_id: str) -> 
         zarr = ZarrArchive.objects.select_for_update(of=['self']).get(pk=upload.zarr_id)
         if zarr.status in [ZarrArchiveStatus.UPLOADED, ZarrArchiveStatus.INGESTING]:
             raise ValidationError(ZarrArchive.INGEST_ERROR_MSG)
+        zarr.ensure_modifiable()
 
         zarr.mark_pending()
         zarr.save()
@@ -220,6 +222,7 @@ def zarr_upload_validate_view(request: AuthenticatedRequest, upload_id: str) -> 
 
     with transaction.atomic():
         zarr = ZarrArchive.objects.select_for_update(of=['self']).get(pk=zarr.pk)
+        zarr.ensure_modifiable()
         upload.delete()
 
         # Mark zarr as pending again to ensure that some obscure race condition can't
